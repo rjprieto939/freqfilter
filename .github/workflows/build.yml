@@ -1,0 +1,82 @@
+name: Build FreqFilter
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: Windows
+          - os: macos-latest
+            name: macOS
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.name }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Configure (macOS, Universal)
+        if: runner.os == 'macOS'
+        run: cmake -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build
+        run: cmake --build build --config Release --target FreqFilter_VST3 --parallel 4
+
+      - name: Ad-hoc code sign (macOS)
+        if: runner.os == 'macOS'
+        run: codesign --force --deep --sign - "build/FreqFilter_artefacts/Release/VST3/FreqFilter.vst3"
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          cd build/FreqFilter_artefacts/Release/VST3
+          if [ "$RUNNER_OS" == "Windows" ]; then
+            7z a -tzip "$GITHUB_WORKSPACE/dist/FreqFilter-VST3-Windows.zip" FreqFilter.vst3
+          else
+            ditto -c -k --keepParent FreqFilter.vst3 "$GITHUB_WORKSPACE/dist/FreqFilter-VST3-macOS.zip"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreqFilter-VST3-${{ matrix.name }}
+          path: dist/*.zip
+
+  release:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish "latest" release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'FreqFilter (latest build)' }}
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          make_latest: true
+          files: dist/*.zip
+          body: |
+            FreqFilter VST3 – compilado automáticamente.
+            - **Windows**: descomprime y copia `FreqFilter.vst3` a `C:\Program Files\Common Files\VST3\`
+            - **macOS**: descomprime y copia `FreqFilter.vst3` a `/Library/Audio/Plug-Ins/VST3/`, luego ejecuta en Terminal:
+              `sudo xattr -cr /Library/Audio/Plug-Ins/VST3/FreqFilter.vst3`
